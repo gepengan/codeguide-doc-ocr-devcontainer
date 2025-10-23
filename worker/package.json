@@ -1,0 +1,28 @@
+{
+  "name": "ocr-worker",
+  "version": "1.0.0",
+  "description": "OCR Worker Service for Document Processing",
+  "main": "index.js",
+  "type": "module",
+  "scripts": {
+    "start": "node index.js",
+    "dev": "node --watch index.js",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "bullmq": "^5.1.0",
+    "ioredis": "^5.3.0",
+    "tesseract.js": "^5.0.0",
+    "pdf-poppler": "^0.2.1",
+    "sharp": "^0.33.0",
+    "drizzle-orm": "^0.44.5",
+    "pg": "^8.16.3",
+    "dotenv": "^17.2.1",
+    "winston": "^3.11.0",
+    "joi": "^17.11.0"
+  },
+  "devDependencies": {
+    "@types/node": "^20",
+    "tsx": "^4.20.5"
+  }
+}
