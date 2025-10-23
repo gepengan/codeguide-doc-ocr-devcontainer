@@ -1,14 +1,12 @@
 flowchart TD
-  Start[Landing Page]
-  SignUpPage[Sign Up Page]
-  SignInPage[Sign In Page]
-  AuthAPI[Authentication API Endpoint]
-  DashboardPage[Dashboard Page]
-  Start -->|Select Sign Up| SignUpPage
-  Start -->|Select Sign In| SignInPage
-  SignUpPage -->|Submit Credentials| AuthAPI
-  SignInPage -->|Submit Credentials| AuthAPI
-  AuthAPI -->|Success| DashboardPage
-  AuthAPI -->|Error| SignUpPage
-  AuthAPI -->|Error| SignInPage
-  DashboardPage -->|Click Logout| Start
+  Start[Start]
+  Start --> Auth[Authenticate User]
+  Auth --> Upload[Upload Document]
+  Upload --> StoreInput[Save file in input_folder]
+  StoreInput --> Enqueue[Push job to Redis queue]
+  Enqueue --> WorkerService[Worker picks up job]
+  WorkerService --> PerformOCR[Perform OCR processing]
+  PerformOCR --> SaveOutput[Save file to output_folder]
+  SaveOutput --> DBUpdate[Update status and extracted text in DB]
+  DBUpdate --> View[Admin views results]
+  View --> End[End]

@@ -1,179 +1,185 @@
 # Backend Structure Document
 
-This document outlines the backend architecture, hosting, and infrastructure for the **codeguide-starter** project. It uses plain language so anyone can understand how the backend is set up and how it supports the application.
+This document outlines the backend setup for the `codeguide-doc-ocr-devcontainer` project, a multi‐service OCR processing system built on top of a Next.js starter template. It explains the architecture, databases, APIs, hosting, infrastructure, security, and maintenance in everyday language.
 
 ## 1. Backend Architecture
 
-- **Framework and Design Pattern**
-  - We use **Next.js API Routes** to handle all server-side logic. These routes live alongside the frontend code in the same repository, making development and deployment simpler.
-  - The backend follows a **layered pattern**:
-    1. **API Layer**: Receives requests (login, registration, data fetch).  
-    2. **Service Layer**: Contains the core business logic (user validation, password hashing).  
-    3. **Data Access Layer**: Talks to the database via a simple ORM (e.g., Prisma or TypeORM).
+The backend is designed as a small, decoupled ecosystem of services. Each service has a clear responsibility and communicates through well–defined channels: a message queue and shared file volumes.
 
-- **Scalability**
-  - Stateless API routes can scale horizontally—new instances can spin up on demand.  
-  - We can add caching or a message queue (e.g., Redis or RabbitMQ) without changing the core code.
+• **Web Service** (Next.js 15, TypeScript)
+  – Hosts the admin panel UI and API routes for uploading files and querying job status.
+  – Uses Drizzle ORM to talk to PostgreSQL.
+  – Pushes OCR jobs onto a Redis queue via BullMQ.
 
-- **Maintainability**
-  - Code for each feature is grouped by route (authentication, dashboard).  
-  - A service layer separates complex logic from request handling.
+• **Worker Service** (Node.js, TypeScript)
+  – Listens to the Redis queue and picks up jobs.
+  – Runs Tesseract.js (OCR engine) on input files.
+  – Saves processed data and updates the database.
 
-- **Performance**
-  - Lightweight Node.js handlers keep response times low.  
-  - Future use of database connection pooling and Redis for caching repeated queries.
+• **Database Service** (PostgreSQL)
+  – Stores user records (via Better Auth), document metadata, job statuses, and extracted text.
+
+• **Cache & Queue Service** (Redis + BullMQ)
+  – Holds queued jobs to decouple the web and worker services.
+
+• **Shared Volumes**
+  – `input_folder`: where uploaded files land.
+  – `output_folder`: where OCR results and processed files go.
+
+### How It Supports Key Goals
+
+• **Scalability**
+  – Workers can be scaled horizontally by running more instances on the same queue.
+  – The web service stays responsive because it offloads OCR tasks.
+
+• **Maintainability**
+  – Clear separation: UI/API vs. heavy processing.
+  – Containerized services make local setup and upgrades reproducible.
+
+• **Performance**
+  – Redis + BullMQ handles job throughput efficiently.
+  – Shared volumes eliminate complex file‐transfer logic between services.
 
 ## 2. Database Management
 
-- **Database Choice**
-  - We recommend **PostgreSQL** for structured data and reliable transactions.  
-  - In-memory caching can be added later with **Redis** for session tokens or frequently read data.
+• **Primary Database**: PostgreSQL (SQL)
+  – Managed by Drizzle ORM for type safety and migrations.
+  – Holds tables for users, sessions (via Better Auth defaults), and documents.
 
-- **Data Storage and Access**
-  - Use an ORM like **Prisma** or **TypeORM** to map JavaScript/TypeScript objects to database tables.
-  - Connection pooling ensures efficient use of database connections under load.
-  - Migrations track schema changes over time, keeping development, staging, and production in sync.
+• **Message Broker / Cache**: Redis
+  – Acts as both a cache layer (if needed in future) and the message broker for BullMQ.
 
-- **Data Practices**
-  - Passwords are never stored in plain text—they are salted and hashed with **bcrypt** before saving.
-  - All outgoing data is typed and validated to prevent malformed records.
+• **Data Practices**
+  – Migrations keep schema in sync with code changes.
+  – TypeScript types mirror database schemas, preventing mismatch errors.
+  – Logs of job status and errors are stored in the database for auditing and retry logic.
 
 ## 3. Database Schema
 
-### Human-Readable Format
+Below is the PostgreSQL schema for the core `documents` table, described in SQL form:
 
-- **Users**
-  - **id**: Unique identifier  
-  - **email**: User’s email address (unique)  
-  - **password_hash**: Securely hashed password  
-  - **created_at**: Account creation timestamp
-
-- **Sessions**
-  - **id**: Unique session record  
-  - **user_id**: Links to a user  
-  - **token**: Random string for authentication  
-  - **expires_at**: When the token stops working  
-  - **created_at**: When the session was created
-
-- **DashboardItems** *(optional for dynamic data)*
-  - **id**: Unique record  
-  - **title**: Item title  
-  - **content**: Item details  
-  - **created_at**: When the item was added
-
-### SQL Schema (PostgreSQL)
-```sql
--- Users table
-CREATE TABLE users (
-  id SERIAL PRIMARY KEY,
-  email VARCHAR(255) UNIQUE NOT NULL,
-  password_hash VARCHAR(255) NOT NULL,
-  created_at TIMESTAMPTZ DEFAULT now()
+CREATE TABLE documents (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id UUID NOT NULL REFERENCES users(id),  -- uploaded by which admin
+  original_filename TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('queued','processing','completed','failed')),
+  extracted_text TEXT,  -- OCR output
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
--- Sessions table
-CREATE TABLE sessions (
-  id SERIAL PRIMARY KEY,
-  user_id INT REFERENCES users(id) ON DELETE CASCADE,
-  token VARCHAR(255) UNIQUE NOT NULL,
-  expires_at TIMESTAMPTZ NOT NULL,
-  created_at TIMESTAMPTZ DEFAULT now()
-);
-
--- Dashboard items table
-CREATE TABLE dashboard_items (
-  id SERIAL PRIMARY KEY,
-  title TEXT NOT NULL,
-  content TEXT,
-  created_at TIMESTAMPTZ DEFAULT now()
-);
-```  
+Note:
+- The `users` and `sessions` tables are created and managed by Better Auth.
+- Indexes on `status` and `user_id` can be added later for faster queries.
 
 ## 4. API Design and Endpoints
 
-- **Approach**: We follow a **RESTful** style, grouping related endpoints under `/api` directories.
+All API routes live under `/app/api/*` in the Next.js project. They follow RESTful conventions.
 
-- **Key Endpoints**
-  - `POST /api/auth/register`  
-    • Accepts `{ email, password }`  
-    • Creates a new user and issues a session token  
-  - `POST /api/auth/login`  
-    • Accepts `{ email, password }`  
-    • Verifies credentials and returns a session token  
-  - `POST /api/auth/logout`  
-    • Invalidates the session token on the server  
-  - `GET /api/dashboard/data`  
-    • Requires a valid session  
-    • Returns user-specific data or dashboard items  
+• **Authentication (Better Auth)**
+  - POST `/api/auth/signup`  – Create a new admin user.
+  - POST `/api/auth/signin`  – Sign in.
+  - GET `/api/auth/session`  – Get current session info.
 
-- **Communication**
-  - Frontend sends JSON requests; backend replies with JSON and appropriate HTTP status codes.  
-  - Protected routes check for a valid session token (in cookies or Authorization header).
+• **Document Workflow**
+  - POST `/api/documents/upload`
+    • Accepts a PDF or image file.
+    • Saves it to `input_folder`.
+    • Creates a `documents` record with status `queued`.
+    • Pushes a job `{ documentId, filename }` onto BullMQ.
+    • Returns `{ success: true, documentId }`.
+
+  - GET `/api/documents`
+    • Returns a list of documents with metadata (status, timestamps).
+
+  - GET `/api/documents/:id`
+    • Returns details for one document, including extracted text if completed.
+
+  - GET `/api/documents/:id/download`
+    • Streams the processed file from `output_folder` after checking user permissions.
+
+These endpoints let the frontend dashboard upload files, poll for status updates, and download results.
 
 ## 5. Hosting Solutions
 
-- **Cloud Provider**:  
-  - **Vercel** (recommended) offers seamless Next.js deployments, auto-scaling, and built-in CDN.  
-  - Alternatively, **Netlify** or any Node.js-capable host will work.
+### Development
 
-- **Benefits**
-  - **Reliability**: Global servers and failover across regions.  
-  - **Scalability**: Auto-scale serverless functions based on traffic.  
-  - **Cost-Effectiveness**: Pay-per-use model means low cost for small projects.
+• **Docker Compose + GitHub Codespaces**
+  – All four services (`web`, `db`, `cache`, `worker`) spin up locally for zero‐config development.
+
+### Production (Recommended)
+
+• **AWS ECS (with Fargate)** or **Kubernetes (EKS)**
+  – **Web Service** behind an Application Load Balancer (ALB).
+  – **Worker Service** as a scalable task group.
+  – **RDS PostgreSQL** for managed database.
+  – **ElastiCache Redis** for queue management.
+  – **S3** in place of local volumes for input/output storage.
+
+**Benefits**:
+- Reliability: managed database backups, automatic failover.
+- Scalability: spin up more workers or web tasks as needed.
+- Cost-effectiveness: pay-as-you-go on serverless containers.
 
 ## 6. Infrastructure Components
 
-- **Load Balancer**
-  - Provided by the hosting platform—distributes API requests across function instances.
+• **Load Balancer**
+  – Routes HTTP(s) traffic to the web service instances. Ensures zero downtime during deploys.
 
-- **CDN (Content Delivery Network)**
-  - Vercel’s global edge network caches static assets (CSS, JS, images) for faster page loads.
+• **Redis Caching & Queue**
+  – Acts as an in-memory cache for future features (e.g., session caching).
+  – BullMQ uses Redis lists to manage job queues.
 
-- **Caching**
-  - **Redis** (optional) for session storage or caching dashboard queries to reduce database load.
+• **Shared Storage**
+  – In production, replaced with AWS S3 buckets.
+  – Development uses Docker volumes (`input_folder`, `output_folder`).
 
-- **Object Storage**
-  - For file uploads or backups, integrate with AWS S3 or similar services.
-
-- **Message Queue**
-  - In future, use **RabbitMQ** or **Kafka** for background tasks (e.g., email notifications).
+• **CDN (optional)**
+  – A service like Cloudflare or AWS CloudFront can cache static assets and processed PDFs for faster download.
 
 ## 7. Security Measures
 
-- **Authentication & Authorization**
-  - Passwords hashed with **bcrypt** and salted.  
-  - Session tokens stored in secure, HttpOnly cookies or Authorization headers.  
-  - Protected endpoints verify tokens before proceeding.
+• **Authentication & Authorization**
+  – Better Auth handles user sign-up, sign-in, password hashing, and session management.
+  – API routes check session tokens and enforce role-based access control.
 
-- **Data Encryption**
-  - **HTTPS/TLS** encrypts data in transit.  
-  - Database connections use SSL to encrypt data between the app and the database.
+• **Transport Security**
+  – HTTPS/TLS enforced at the load balancer or proxy.
 
-- **Input Validation**
-  - Every incoming request is validated (e.g., valid email format, password length) to prevent SQL injection or other attacks.
+• **Data Encryption**
+  – PostgreSQL encrypted at rest (via RDS).  
+  – Redis traffic secured with TLS (where supported).
 
-- **Web Security Best Practices**
-  - Enable **CORS** policies to limit allowed origins.  
-  - Use **CSRF tokens** or same-site cookies to prevent cross-site requests.  
-  - Set secure headers with **Helmet** or a similar middleware.
+• **Environment Variables**
+  – All secrets (`DB_URL`, `REDIS_URL`, `AUTH_SECRET`) stored safely in the host’s secret management or AWS Secrets Manager.
+
+• **File Access**
+  – Documents in `output_folder` are never served directly. Every download goes through an authenticated API endpoint.
 
 ## 8. Monitoring and Maintenance
 
-- **Performance Monitoring**
-  - Integrate **Sentry** or **LogRocket** for real-time crash reporting and performance tracing.  
-  - Use Vercel’s built-in analytics to track request latencies and error rates.
+• **Logging**
+  – Application logs sent to a centralized system (e.g., AWS CloudWatch or ELK stack).
 
-- **Logging**
-  - Structured logs (JSON) for all API requests and errors, shipped to a log management service like **Datadog** or **Logflare**.
+• **Metrics & Alerts**
+  – Prometheus & Grafana (or CloudWatch Metrics) track CPU, memory, queue length, and job failure rates.
+  – Alerts set up for high error rates or backlogged queues.
 
-- **Health Checks**
-  - Define a `/health` endpoint that returns a 200 status if the service is up and the database is reachable.
+• **Error Tracking**
+  – Sentry (or similar) captures exceptions from both the web and worker services.
 
-- **Maintenance Strategies**
-  - Automated migrations run on deploy to keep the database schema up to date.  
-  - Scheduled dependency audits and security scans (e.g., `npm audit`).
-  - Regular backups of the database (daily or weekly depending on usage).
+• **Backups & Migrations**
+  – Automated daily backups of RDS snapshots.
+  – Drizzle migrations run during deploys to keep the schema up to date.
 
 ## 9. Conclusion and Overall Backend Summary
 
-The backend for **codeguide-starter** is built on Next.js API Routes and Node.js, paired with PostgreSQL for data and optional Redis for caching. It follows a clear layered architecture that keeps code easy to maintain and extend. With RESTful endpoints for authentication and data, secure practices like password hashing and HTTPS, and hosting on Vercel for scalability and global performance, this setup meets the project’s goals for a fast, secure, and developer-friendly foundation. Future enhancements—such as background job queues, advanced monitoring, or richer data models—can be added without disrupting the core structure.
+This backend design delivers a responsive and scalable OCR document processing system by:
+
+- Decoupling user requests (web service) from heavy OCR work (worker service).
+- Using a reliable message queue (Redis + BullMQ) to manage tasks asynchronously.
+- Relying on PostgreSQL for structured, auditable metadata and extracted text storage.
+- Providing a containerized, zero-config environment for developers via Docker Compose and GitHub Codespaces.
+- Laying the groundwork for easy production deployment on cloud platforms like AWS.
+
+The unique combination of Next.js App Router, TypeScript end-to-end, and a dedicated OCR worker makes this solution both developer-friendly and ready for high-volume workloads.

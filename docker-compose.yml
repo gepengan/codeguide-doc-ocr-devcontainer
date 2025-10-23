@@ -1,0 +1,110 @@
+version: '3.8'
+
+services:
+  # PostgreSQL Database
+  db:
+    image: postgres:latest
+    container_name: ocr_postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: ${POSTGRES_DB:-ocr_app}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    networks:
+      - ocr-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres}"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # Redis Cache (Message Broker for BullMQ)
+  cache:
+    image: redis:latest
+    container_name: ocr_redis
+    command: redis-server --appendonly yes
+    volumes:
+      - redis-data:/data
+    ports:
+      - "6379:6379"
+    networks:
+      - ocr-network
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # Next.js Web Application
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: base  # Use base target for development
+    container_name: ocr_web_app
+    environment:
+      NODE_ENV: development
+      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@db:5432/${POSTGRES_DB:-ocr_app}
+      REDIS_URL: redis://cache:6379
+      NEXTAUTH_URL: http://localhost:3000
+      NEXTAUTH_SECRET: ${NEXTAUTH_SECRET:-dev-secret-key}
+      PORT: 3000
+      HOSTNAME: "0.0.0.0"
+    volumes:
+      - .:/app
+      - /app/node_modules
+      - /app/.next
+      - output_folder:/app/uploads/processed:ro  # Read-only access to processed files
+    ports:
+      - "3000:3000"
+    networks:
+      - ocr-network
+    depends_on:
+      db:
+        condition: service_healthy
+      cache:
+        condition: service_healthy
+    command: npm run dev
+
+  # OCR Worker Service
+  worker:
+    build:
+      context: .
+      dockerfile: worker.Dockerfile
+    container_name: ocr_worker
+    environment:
+      NODE_ENV: development
+      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@db:5432/${POSTGRES_DB:-ocr_app}
+      REDIS_URL: redis://cache:6379
+      INPUT_FOLDER_PATH: /app/uploads/input
+      OUTPUT_FOLDER_PATH: /app/uploads/output
+    volumes:
+      - input_folder:/app/uploads/input:rw  # Read-write access to input files
+      - output_folder:/app/uploads/output:rw  # Read-write access to output files
+    networks:
+      - ocr-network
+    depends_on:
+      db:
+        condition: service_healthy
+      cache:
+        condition: service_healthy
+    restart: unless-stopped
+
+# Named Volumes for data persistence and shared storage
+volumes:
+  postgres-data:
+    driver: local
+  redis-data:
+    driver: local
+  input_folder:
+    driver: local
+  output_folder:
+    driver: local
+
+# Networks for service communication
+networks:
+  ocr-network:
+    driver: bridge
